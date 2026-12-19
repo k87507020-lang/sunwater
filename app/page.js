@@ -41,8 +41,10 @@ function md(text) {
 export default function ChatPage() {
   const [settings, setSettings] = useState(null);
   const [open, setOpen] = useState(false);
-  const [kb, setKb] = useState(null);
+  const [kbState, setKb] = useState(null);
+  const kb = kbState;
   const [kbErr, setKbErr] = useState('');
+  const kbPromise = useRef(null);
   const [msgs, setMsgs] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,16 +60,31 @@ export default function ChatPage() {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, busy]);
 
-  async function loadKB() {
+  // 載入知識庫；回傳 Promise，提問時若還沒載完就等它，不會誤報「沒有文件」
+  // （Neon 免費版閒置會休眠，第一次喚醒可能要幾秒）
+  function loadKB() {
+    if (kbPromise.current) return kbPromise.current;
     setKbErr('');
-    try {
-      const r = await fetch('/api/kb', { cache: 'no-store' });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || r.statusText);
-      setKb(prepareKB(j));
-    } catch (e) {
-      setKbErr('知識庫載入失敗：' + e.message);
-    }
+    kbPromise.current = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const r = await fetch('/api/kb', { cache: 'no-store' });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error || r.statusText);
+          const prepared = prepareKB(j);
+          setKb(prepared);
+          return prepared;
+        } catch (e) {
+          if (attempt === 1) {
+            setKbErr('知識庫載入失敗：' + e.message);
+            kbPromise.current = null;
+            return null;
+          }
+          await new Promise((res) => setTimeout(res, 1500));
+        }
+      }
+    })();
+    return kbPromise.current;
   }
 
   async function ask(qText) {
@@ -100,7 +117,13 @@ export default function ChatPage() {
 
     try {
       if (!order.length) throw new Error('還沒有設定 API Key，請按右上角「設定」');
-      if (!kb || !kb.chunks.length) throw new Error('知識庫目前沒有文件，請管理者到後台上傳 PDF');
+      let kb = kbState;
+      if (!kb) {
+        setStage('知識庫載入中（資料庫喚醒可能要幾秒）…');
+        kb = await loadKB();
+      }
+      if (!kb) throw new Error('知識庫載入失敗，請重新整理頁面再試一次');
+      if (!kb.chunks.length) throw new Error('知識庫目前沒有文件，請管理者到後台上傳 PDF');
 
       // 1) 問題轉向量（問題太短時帶上前一題，讓追問也找得到）
       setStage('搜尋相關條文…');
@@ -227,7 +250,7 @@ export default function ChatPage() {
       </div>
 
       <div className="wrap">
-        {kbErr && <p className="errbox">{kbErr} <button className="small" onClick={loadKB}>重試</button></p>}
+        {kbErr && <p className="errbox">{kbErr} <button className="small" onClick={() => loadKB()}>重試</button></p>}
         {kb && kb.documents.length > 0 && (
           <div className="card">
             <div className="muted" style={{ marginBottom: 6 }}>目前依據的文件（權威順序由上到下）</div>
